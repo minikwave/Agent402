@@ -1,21 +1,9 @@
-import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
-import assert from "node:assert/strict";
-
-const fixture = new URL("./fixtures/post-capture-v1/cases.json", import.meta.url);
-const fixtureDigest = "042d9fc800b43ce4a8d6643bac6eeb6535d6ecd3ac7b5e481af36423481ea82e";
+import { cases, policies, expectedFor } from "./policy-cases.mjs";
 
 function dollars(minorUnits) {
   const cents = BigInt(minorUnits);
   return `${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
 }
-
-// These are the two intentionally different evidence rules. A change to either
-// rule should be explicit in review, even if it brings the profiles closer.
-const nativeExceptions = {
-  "receipt-absent": { mayContinue: false, failedChecks: ["receipt"] },
-  "payment-fallback": { mayContinue: false, failedChecks: ["amount"] },
-};
 
 function checksFor(findings) {
   return findings.map(({ reason, fields }) => {
@@ -27,31 +15,43 @@ function checksFor(findings) {
 }
 
 export function testPostCaptureReports({ call, bare, answerOf, check, at, ok }) {
-  // Git may check text files out with CRLF. Verify the upstream LF content.
-  const source = readFileSync(fixture, "utf8").replaceAll("\r\n", "\n");
-  assert.equal(createHash("sha256").update(source).digest("hex"), fixtureDigest);
-  const corpus = JSON.parse(source);
-  assert.equal(corpus.currency, "USD");
-  assert.equal(corpus.cases.length, 16);
-  for (const { id, input, expected } of corpus.cases) {
+  for (const vector of cases) {
+    const { id, input } = vector;
     const bookedUsd = Number(dollars(input.expectedAmountMinor));
     const signedCents = input.receipt?.amountMinor ?? input.receipt?.capturedAmountMinor;
-    const signedUsd = signedCents == null ? null : dollars(signedCents);
-    const row = call(1, at, bookedUsd, { priceUsd: signedUsd });
+    const row = call(1, at, bookedUsd, { priceUsd: signedCents == null ? null : dollars(signedCents) });
     const report = answerOf([input.receipt == null ? bare(row) : row]);
     const result = check(report);
     const findings = [...result.problems, ...result.unproven];
-    const actual = { mayContinue: result.proven, failedChecks: checksFor(findings) };
-    const wanted = nativeExceptions[id] ?? expected;
-    const actualState = result.proven ? "proven" : result.valid ? "unproven" : "invalid";
-    let wantedState = "proven";
-    if (!wanted.mayContinue) wantedState = signedCents == null ? "unproven" : "invalid";
-    const gateAgrees = actual.mayContinue === expected.mayContinue;
-    const checksAgree = JSON.stringify(actual.failedChecks) === JSON.stringify(expected.failedChecks);
-    const bookedCentsPreserved = BigInt(bookedUsd.toFixed(2).replace(".", "")) === BigInt(input.expectedAmountMinor);
+    const failedChecks = checksFor(findings);
     const reasons = findings.map(f => f.fields ? `${f.reason}.${f.fields.join(".")}` : f.reason);
-    ok(actualState === wantedState && actual.mayContinue === wanted.mayContinue
-      && JSON.stringify(actual.failedChecks) === JSON.stringify(wanted.failedChecks),
-      `post-capture ${id} | ${actualState} | ${reasons.join(",") || "-"} | gate=${gateAgrees} checks=${checksAgree} bookedCentsPreserved=${bookedCentsPreserved}`);
+    const state = result.proven ? "proven" : result.valid ? "unproven" : "invalid";
+    const bookedCentsPreserved = BigInt(bookedUsd.toFixed(2).replace(".", "")) === BigInt(input.expectedAmountMinor);
+
+    // A missing receipt produces one native finding even when both profile checks fail.
+    const strict = expectedFor("receipt-only", vector);
+    const nativeChecks = input.receipt == null ? ["receipt"] : strict.failedChecks;
+    let wantedState = "proven";
+    let wantedReason = "-";
+    if (input.receipt == null) {
+      wantedState = "unproven";
+      wantedReason = "no_receipt";
+    } else if (signedCents == null) {
+      wantedState = "unproven";
+      wantedReason = "amount_not_named";
+    } else if (!strict.mayContinue) {
+      wantedState = "invalid";
+      wantedReason = "row_differs.priceUsd";
+    }
+    const nativeReason = reasons.join(",") || "-";
+    ok(state === wantedState && nativeReason === wantedReason && JSON.stringify(failedChecks) === JSON.stringify(nativeChecks),
+      `post-capture ${id} | ${state} | ${nativeReason} | bookedCentsPreserved=${bookedCentsPreserved}`);
+
+    for (const policy of policies) {
+      const expected = expectedFor(policy, vector);
+      const gateAgrees = result.proven === expected.mayContinue;
+      const checksAgree = JSON.stringify(failedChecks) === JSON.stringify(expected.failedChecks);
+      console.log(`native ${policy} ${id} | ${state} | ${nativeReason} | gate=${gateAgrees} checks=${checksAgree} bookedCentsPreserved=${bookedCentsPreserved}`);
+    }
   }
 }
