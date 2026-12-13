@@ -4,6 +4,7 @@
 // inside its window, an unknown key id is refused, the answer and request
 // digests are checked, and a refresh that changes a pinned key is refused.
 import { generateKeyPairSync, sign } from "node:crypto";
+import { testPostCaptureReports } from "./test/post-capture.js";
 import { pinKeys, refreshPin, verifyReceipt, requestDigest, responseDigest, cli, fetchAndPin, verifyOffer, acceptDigest, DEFAULT_OFFER_KEYS_URL, OFFER_REASONS, verifyReport, REPORT_REASONS } from "./index.js";
 
 let pass = 0, fail = 0;
@@ -130,6 +131,7 @@ ok(code === 0 && /check <receipt>/.test(lines.join("")), "--help prints the usag
     return { report, summaryReceipt: mint(CUR, "cur", { ...record(D2), id: "sum", slug: "audit-report", payer: W, rail: "audit-summary", settlement: null, priceUsd: null, responseSha256: responseDigest(JSON.stringify(report)) }) };
   };
   const check = (a) => verifyReport(a, { keys: pin });
+  testPostCaptureReports({ call, bare, answerOf, check, at: D1, ok });
   const why = (v) => [...v.problems, ...v.unproven].map((p) => p.reason + (p.fields ? `:${p.fields}` : "")).join();
   const rows = [call(1, D1, 0.001), call(2, D1, 0.0123), call(3, D2, 0.005, { slug: "uuid", path: "/api/uuid" })];
   const full = answerOf(rows);
