@@ -1,36 +1,76 @@
-# Two evidence policies for USD post-capture checks
+# A signed spend report and a capture policy answer different questions
 
-Agent402's public `verifyReport()` checks a signed spend report and signed per-call receipts. This comparison asks which receipt and amount claims a consumer could confirm after a fixed-price capture. The inputs assume authentic evidence for the same capture, currency and operation. Authentication and transaction binding are prerequisites for using a supplementary payment record.
-
-| Policy | Where the amount can come from |
-| --- | --- |
-| `receipt-or-payment` (published v1 behavior) | First non-null value in receipt amount, captured amount alias, then supplementary payment amount |
-| `receipt-only` | First non-null value in receipt amount or its captured amount alias |
-
-Both policies require the receipt itself. Both report every missing or mismatched check, treat zero as an amount, and compare canonical integer strings in minor units. A present conflicting amount wins precedence and fails the amount check. The supplementary record can fill a missing amount but can never replace a missing receipt.
-
-The original [MIT corpus and TypeScript reference](https://github.com/minikwave/verification-core/tree/2bc880c1feae36251ec0bbb0944deacb3839e2c9/conformance/post-capture-v1) are copied verbatim in this directory with their license. `cases.json` supplies the 16 input vectors and default expected results. `policy-overrides.json` lists the two expected results changed by restricting the amount source. These expectations are independent of the reference calculation. The test runs the original `verifyCapture()` on the evidence admitted by each policy.
-
-## Reproduce
-
-Use the Node version in the repository's `.nvmrc` (24.24.0 at the tested revision). Run both commands from the repository root:
+Run these offline tests from the repository root with Node 24.24.0. They use
+synthetic Ed25519 keys in memory. No credentials or dependencies are needed.
 
 ```sh
-node receipt-verify/test/test-policies.mjs
 node receipt-verify/test.js
+node receipt-verify/test/test-policies.mjs
 ```
 
-The first command checks 32 decisions and their failed checks. The second signs 16 one-row reports using the package's existing test keys and builders, verifies each using the package's actual verifier, and compares each native result to both policies. Both commands exit nonzero on a regression in the asserted outcomes. The policy step and the native step run in the offline receipt PR workflow.
+The first command includes the original 16 cases using the package's existing
+test helpers. The second runs 52 cases for each policy, including 43 individual
+presentations across 20 retry sequences. Both commands use the package's
+unchanged verifyReport function. The second prints the first-class results and
+the IDs of cases with different gate decisions by profile.
 
-| Policy | Reference matches | Allow / hold | Native decision agrees | Decision and failed checks agree |
-| --- | ---: | ---: | ---: | ---: |
-| `receipt-or-payment` | 16/16 | 6 / 10 | 15/16 | 14/16 |
-| `receipt-only` | 16/16 | 5 / 11 | 16/16 | 14/16 |
+## Read the comparison
 
-| Case | Receipt or payment | Receipt only | Agent402 |
-| --- | --- | --- | --- |
-| `payment-fallback` (receipt has no amount) | Allow | Hold for amount | Unproven, `amount_not_named` |
-| `payment-alone` (no receipt) | Hold for receipt | Hold for amount and receipt | Unproven, `no_receipt` |
-| `receipt-absent` (neither record exists) | Hold for amount and receipt | Hold for amount and receipt | Unproven, `no_receipt` |
+| Profile | Cases | Receipt only gate / exact | Receipt or payment gate / exact |
+| --- | ---: | ---: | ---: |
+| Original | 16 | 16 / 14 | 15 / 14 |
+| Transaction and currency | 16 | 13 / 7 | 12 / 6 |
+| Evidence reuse | 20 | 4 / 0 | 3 / 0 |
+| Total | 52 | 33 / 21 | 30 / 20 |
 
-The adapter puts booked USD in the report row and signed decimal USD in the call receipt. It resolves the receipt alias before signing. It never inserts the supplementary payment amount into a signed receipt. In the output, `proven` confirms the report, `unproven` means a valid report lacks evidence, and `invalid` includes a row amount that differs from its receipt. The two large-value rows produce the expected decisions. In both, the booked USD number fails to preserve the original cent amount, as shown by `bookedCentsPreserved=false`.
+Gate agreement compares the native proven flag to the policy's mayContinue at
+every step. Exact agreement also requires the same failed checks and use labels.
+Native findings describe an individual spend report. They do not classify
+cross-request retries, so zero sequences have exact parity. The comparison
+counts cases, not payments, and is specific to this synthetic mapping.
+
+- payment-fallback has a receipt without an amount. The native report is
+  unproven. A separate, authenticated payment can supply the missing amount
+  only under receipt-or-payment. Both policies require the receipt itself.
+- extra-payment-wrong-currency has a matching USD call receipt. Native
+  verification does not examine the additional payment. Both policies reject it.
+- another-operation presents an otherwise valid receipt across three independent
+  reports. Each is proven separately. The policy ledger grants first use,
+  refuses the new operation, then recognizes a retry of the original operation.
+  Native duplicate rows within a single report are covered by test.js.
+
+## Mapping and limitations
+
+The signed call maps the receipt's transaction ID to settlement and the signed
+row uses the expected transaction ID. The native amount is a USD decimal.
+Original cases assume USD. A missing or non-USD currency in a bound receipt
+leaves priceUsd unnamed. That translation cannot demonstrate native currency
+support. The report's numeric USD loses exact cents on both large examples.
+The report date is a constant test clock. The freshness clock is separate.
+
+The optional comparison signs exact minor-unit strings, currency, evidence ID
+and time as extra test fields. The receipt data is covered by the call signature.
+The synthetic payment is covered by the report summary with the same test signer.
+This is a synthetic trust assumption. There is no external payment provider.
+Unexpected signature or structural failures abort the adapter. The reference
+scores these authenticated fields independently. It never replaces the report
+verdict. The in-memory ledger lasts one fixture document.
+
+## Use the external harness
+
+From this checkout, replace KIT with the absolute path to a trusted checkout
+of [verification-core](https://github.com/minikwave/verification-core/tree/9e35c0138b2563a9d631045fd99bc1df5496978b).
+Use fresh output directories each time. The adapter reads one fixture document
+on stdin and writes only the decision. Never use live inputs.
+
+```sh
+python3 -I -B KIT/examples/check_adapter.py --output native -- node receipt-verify/test/adapter.mjs --native
+python3 -I -B KIT/examples/check_adapter.py --output layered -- node receipt-verify/test/adapter.mjs --with-policy
+```
+
+The native run exits 1 with the expected diagnostic differences. The layered
+run exits 0 for both sets of 52. It imports the pinned TypeScript reference,
+so this is a reference integration, not independent third-party conformance.
+Neither command changes production behavior. The four JSON files and
+reference.mts in this directory come from the pinned MIT revision above.
+The license travels with the fixtures.
