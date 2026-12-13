@@ -1,0 +1,11 @@
+FROM node:24.24.0-bookworm-slim AS verify
+WORKDIR /check
+COPY receipt-verify/index.js receipt-verify/test.js receipt-verify/package.json ./receipt-verify/
+COPY receipt-verify/test ./receipt-verify/test
+ARG RAILWAY_GIT_COMMIT_SHA
+RUN node --version && node receipt-verify/test.js && node receipt-verify/test/test-policies.mjs && \
+    printf 'SIGNED_REPORT_PASS %s\n' "$RAILWAY_GIT_COMMIT_SHA" > /passed
+FROM busybox:1.37
+COPY --from=verify /passed /passed
+USER 65534:65534
+CMD ["cat","/passed"]
